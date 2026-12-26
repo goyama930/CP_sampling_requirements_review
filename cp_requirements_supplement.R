@@ -1,5 +1,5 @@
 # =============================================================================
-# How much speech is enough? Supplemental analyses, figures, and tables
+# How much recording is enough? Supplemental analyses, figures, and tables
 # =============================================================================
 # Run after cp_requirements_main.R (the main script's saved workspace is then loaded). Outputs are written
 # under PROJECT_ROOT/05_Output (paper/Figures and paper/Tables for the
@@ -150,7 +150,6 @@ print(as.data.frame(cr %>% transmute(
   rep_min = round(rep_typical_min), rep_p90_min = round(rep_p90_min),
   per_session_acc = round(session_segments_acc, 1),
   per_session_rep = round(session_segments_rep, 1))), row.names = FALSE)
-cat("\nCheck: K = 5 should be about 86 / 265; K = 10 repeatability about 174.\n")
 cat("Saved SK_summary_by_grid.csv and SK_crossings.csv in", SK_DIR, "\n")
 
 # ---- All recordings (S8) -----------------------------------------------------
@@ -809,13 +808,151 @@ if (file.exists(sk_file) && file.exists(skc_file)) {
 
 cat("\nSupplement done. Figures in", FIG_DIR, "\nTables in", TAB_DIR, "\n")
 
+# ---- Age-group intervals and sensitivity checks ------------------------------
+# Built from the per-child results (MT_per_child): accuracy is each child's
+# average over the samples drawn for repeatability, as in Table S2.
+EPS_REP <- REF_EPSILON + MT_TOL
+pc_mat <- function(des) {
+  d <- pcd %>% filter(design == des) %>% select(analysis_id, g, h_adj, hw_adj)
+  gs <- sort(unique(d$g)); ids <- sort(unique(d$analysis_id))
+  H <- R <- matrix(NA_real_, length(ids), length(gs), dimnames = list(ids, gs))
+  ix <- cbind(match(d$analysis_id, ids), match(d$g, gs))
+  H[ix] <- d$h_adj
+  R[ix] <- ifelse(is.na(d$hw_adj), NA, as.numeric(d$hw_adj <= EPS_REP))
+  R[is.na(H)] <- NA
+  list(H = H, R = R, g = gs)
+}
+PCM <- setNames(lapply(ALL_DES, pc_mat), ALL_DES)
+req_rows <- function(m, rows) {
+  H <- m$H[rows, , drop = FALSE]; R <- m$R[rows, , drop = FALSE]
+  n <- colSums(!is.na(H)); ok <- n >= MIN_N
+  acc <- colMeans(H, na.rm = TRUE); rep <- colMeans(R, na.rm = TRUE)
+  c(accuracy = if (sum(ok) >= 1) cross(m$g[ok], acc[ok]) else NA_real_,
+    repeatability = if (sum(ok) >= 1) cross(m$g[ok], rep[ok]) else NA_real_)
+}
+ids_in <- function(m, ids) which(rownames(m$H) %in% ids)
+age_of_id <- setNames(as.character(kids$age_group), kids$analysis_id)
+
+# Bootstrap: resample children within each age group (or pooled group)
+if (!exists("N_AGE_BOOT")) N_AGE_BOOT <- 1000
+set.seed(MT_SEED + 1200)
+boot_req <- function(des, ids) {
+  m <- PCM[[des]]; rows <- ids_in(m, ids)
+  est <- req_rows(m, rows)
+  bs <- replicate(N_AGE_BOOT, req_rows(m, sample(rows, length(rows), replace = TRUE)))
+  bs[is.na(bs)] <- Inf
+  list(est = est, boot = bs)
+}
+q_ci <- function(x) unname(quantile(x, c(.025, .975), type = 7))
+age_ci <- bind_rows(lapply(ALL_DES, function(des) bind_rows(lapply(AGE_KEYS, function(a) {
+  b <- boot_req(des, names(age_of_id)[age_of_id == a])
+  tibble(design = des, age_group = a, standard = c("accuracy", "repeatability"),
+         est = b$est, lo = apply(b$boot, 1, q_ci)[1, ], hi = apply(b$boot, 1, q_ci)[2, ])
+}))))
+young_ids <- names(age_of_id)[age_of_id %in% AGE_KEYS[1:4]]
+old_ids   <- names(age_of_id)[age_of_id %in% AGE_KEYS[5:7]]
+pool_cmp <- bind_rows(lapply(ALL_DES, function(des) {
+  by <- boot_req(des, young_ids); bo <- boot_req(des, old_ids)
+  dif <- by$boot - bo$boot
+  tibble(design = des, standard = c("accuracy", "repeatability"),
+         young = by$est, young_lo = apply(by$boot, 1, q_ci)[1, ], young_hi = apply(by$boot, 1, q_ci)[2, ],
+         old = bo$est, old_lo = apply(bo$boot, 1, q_ci)[1, ], old_hi = apply(bo$boot, 1, q_ci)[2, ],
+         diff_lo = apply(dif, 1, function(x) q_ci(x[!is.nan(x)])[1]),
+         diff_hi = apply(dif, 1, function(x) q_ci(x[!is.nan(x)])[2]))
+}))
+# point estimates as in Table 3 (accuracy there averages 1,000 simulated studies)
+age_ci <- age_ci %>%
+  left_join(ac %>% select(design, age_group, standard, t3 = val), by = c("design", "age_group", "standard")) %>%
+  mutate(est = t3) %>% select(-t3)
+write_csv(age_ci, file.path(TAB_DIR, "TableS_age_intervals.csv"))
+write_csv(pool_cmp, file.path(TAB_DIR, "TableS_age_pooled.csv"))
+cat("\nAge groups, 95% bootstrap intervals (finite-day adjusted, enough-speech rule):\n")
+print(as.data.frame(age_ci %>% mutate(across(c(est, lo, hi), ~ round(.x, 1)))), row.names = FALSE)
+cat("\nUnder 24 vs 24 months and older (difference, 95% interval):\n")
+print(as.data.frame(pool_cmp %>% mutate(across(where(is.numeric), ~ round(.x, 1)))), row.names = FALSE)
+
+ci_f <- function(x, unit) {
+  if (is.na(x) || !is.finite(x)) return("NR")
+  if (x < 0) return(paste0("$-$", ci_f(-x, unit)))
+  if (unit == "segments") fmt_n(x) else sub(" h$", " hr", fmt_time(x))
+}
+ci_rng <- function(lo, hi, unit, sep = "--") {
+  a <- ci_f(lo, unit); b <- ci_f(hi, unit)
+  if (sep == "--" && grepl(" (min|hr)$", a) && sub("^.* ", "", a) == sub("^.* ", "", b)) a <- sub(" (min|hr)$", "", a)
+  paste0(a, sep, b)
+}
+ci_txt <- function(est, lo, hi, unit) paste0(ci_f(est, unit), " (", ci_rng(lo, hi, unit), ")")
+ci_tab <- age_ci %>% rowwise() %>%
+  mutate(cell = ci_txt(est, lo, hi, UNIT_OF[[design]])) %>% ungroup() %>%
+  select(standard, age_group, design, cell) %>%
+  pivot_wider(names_from = design, values_from = cell) %>%
+  mutate(age = AGE_LAB[age_group]) %>% arrange(standard, match(age_group, AGE_KEYS))
+ci_block <- function(s) c(paste0("\\multicolumn{6}{l}{\\textit{", STD[[s]], "}} \\\\"),
+  sapply(which(ci_tab$standard == s), function(i) tex_row(c(ci_tab$age[i], unlist(ci_tab[i, ALL_DES])))))
+write_tab(c("\\begin{table}", "\\begin{tabular}{lccccc}", "\\toprule",
+  " & \\multicolumn{3}{c}{Counting (segments)} & \\multicolumn{2}{c}{Timer (awake time)} \\\\",
+  "\\cmidrule(lr){2-4}\\cmidrule(lr){5-6}",
+  "Age (months) & Random & Five sessions & One stretch & Five sessions & One stretch \\\\", "\\midrule",
+  ci_block("accuracy"), "\\midrule", ci_block("repeatability"),
+  "\\bottomrule", "\\end{tabular}", "\\end{table}"), "TableS_age_intervals")
+pool_tab <- pool_cmp %>% rowwise() %>%
+  mutate(y = ci_txt(young, young_lo, young_hi, UNIT_OF[[design]]),
+         o = ci_txt(old, old_lo, old_hi, UNIT_OF[[design]]),
+         d = ci_rng(diff_lo, diff_hi, UNIT_OF[[design]], " to ")) %>% ungroup()
+pool_block <- function(s) c(paste0("\\multicolumn{4}{l}{\\textit{", STD[[s]], "}} \\\\"),
+  sapply(ALL_DES, function(d) {
+    r <- pool_tab[pool_tab$standard == s & pool_tab$design == d, ]
+    tex_row(c(DES_ROW[[d]], r$y, r$o, r$d))
+  }))
+write_tab(c("\\begin{table}", "\\begin{tabular}{llll}", "\\toprule",
+  "Design & Under 24 months & 24 months and older & Difference \\\\", "\\midrule",
+  pool_block("accuracy"), "\\midrule", pool_block("repeatability"),
+  "\\bottomrule", "\\end{tabular}", "\\end{table}"), "TableS_age_pooled")
+
+# Sensitivity: without recordings lacking sleep windows, and without recordings under 4 hr
+ids_nosleep <- names(tls)[!vapply(tls, `[[`, logical(1), "has_sleep")]
+ids_short   <- sdv$analysis_id[!is.na(sdv$rec_hrs) & sdv$rec_hrs < 4]
+all_ids <- kids$analysis_id
+sens <- bind_rows(lapply(ALL_DES, function(des) {
+  m <- PCM[[des]]
+  tibble(design = des, standard = c("accuracy", "repeatability"),
+         all = req_rows(m, ids_in(m, all_ids)),
+         no_sleep_out = req_rows(m, ids_in(m, setdiff(all_ids, ids_nosleep))),
+         short_out = req_rows(m, ids_in(m, setdiff(all_ids, ids_short))))
+}))
+sens_age <- bind_rows(lapply(TIM_DES, function(des) bind_rows(lapply(AGE_KEYS, function(a) {
+  m <- PCM[[des]]; ids <- names(age_of_id)[age_of_id == a]
+  tibble(design = des, age_group = a, standard = c("accuracy", "repeatability"),
+         all = req_rows(m, ids_in(m, ids)),
+         no_sleep_out = req_rows(m, ids_in(m, setdiff(ids, ids_nosleep))),
+         n_removed = sum(ids %in% ids_nosleep))
+}))))
+write_csv(sens, file.path(TAB_DIR, "TableS_sensitivity_sleep_short.csv"))
+write_csv(sens_age, file.path(TAB_DIR, "TableS_sensitivity_sleep_by_age.csv"))
+cat("\nSensitivity (", length(ids_nosleep), " recordings without sleep windows; ",
+    length(ids_short), " under 4 hr):\n", sep = "")
+print(as.data.frame(sens %>% mutate(across(where(is.numeric), ~ round(.x, 1)))), row.names = FALSE)
+print(as.data.frame(sens_age %>% mutate(across(c(all, no_sleep_out), ~ round(.x, 1)))), row.names = FALSE)
+sens_cell <- function(x, des) if (is.na(x)) "NR" else if (UNIT_OF[[des]] == "segments") fmt_n(x) else sub(" h$", " hr", fmt_time(x))
+sens_tab <- sens %>% rowwise() %>%
+  mutate(across(c(all, no_sleep_out, short_out), ~ sens_cell(.x, design))) %>% ungroup() %>%
+  mutate(design = factor(design, levels = names(DES_ROW))) %>% arrange(standard, design)
+sens_block <- function(s) c(paste0("\\multicolumn{4}{l}{\\textit{", STD[[s]], "}} \\\\"),
+  sapply(which(sens_tab$standard == s), function(i) tex_row(c(DES_ROW[[as.character(sens_tab$design[i])]],
+    sens_tab$all[i], sens_tab$no_sleep_out[i], sens_tab$short_out[i]))))
+write_tab(c("\\begin{table}", "\\begin{tabular}{llll}", "\\toprule",
+  paste0("Design & All & Excluding ", length(ids_nosleep), " without sleep removal & Excluding ",
+         length(ids_short), " under 4 hr \\\\"), "\\midrule",
+  sens_block("accuracy"), "\\midrule", sens_block("repeatability"),
+  "\\bottomrule", "\\end{tabular}", "\\end{table}"), "TableS_sensitivity")
+
 # ---- Numbers for the manuscript (numbers.tex) --------------------------------
 # Every number quoted in the text of the paper and the supplement is written
 # here as a LaTeX macro. Add \input{numbers} to the preamble of both documents.
 NUM <- list()
 put <- function(name, value) {
   stopifnot(grepl("^[A-Za-z]+$", name), length(value) == 1, !is.na(value), !name %in% names(NUM))
-  NUM[[name]] <<- as.character(value)
+  NUM[[name]] <<- gsub("(?<!\\\\)%", "\\\\%", as.character(value), perl = TRUE)
 }
 fi  <- function(x) formatC(round(x), format = "d", big.mark = ",")
 f1n <- function(x) sprintf("%.1f", x)
@@ -907,6 +1044,9 @@ put("PctCHNDropped", pc1(1 - sum(sdv$usable) / sum(sdv$sm_segs)))
 use_age <- sdv %>% group_by(age_group) %>% summarise(p = sum(usable) / sum(sm_segs))
 put("PctUsableYoungest", pc(use_age$p[use_age$age_group == "3-6mo"]))
 put("PctUsableOldest", pc(use_age$p[use_age$age_group == "48-72mo"]))
+use_y <- use_age$p[use_age$age_group %in% AGE_KEYS[1:4]]; use_o <- use_age$p[use_age$age_group %in% AGE_KEYS[5:7]]
+put("PctUsableYoungMin", pc(min(use_y))); put("PctUsableYoungMax", pc(max(use_y)))
+put("PctUsableOldMin", pc(min(use_o))); put("PctUsableOldMax", pc(max(use_o)))
 rate <- sdv %>% group_by(age_group) %>% summarise(r = median(usable) / median(awake_h))
 put("RateYoung", sprintf("%.0f", round(rate$r[rate$age_group == "3-6mo"], -1)))
 put("RateOld", sprintf("%.0f", floor(min(rate$r[rate$age_group %in% AGE_KEYS[5:7]]) / 10) * 10))
@@ -932,6 +1072,21 @@ put("NSegsInSleep", fi(nrow(in_sleep)))
 put("PctSegsInSleep", sprintf("%.2f", 100 * nrow(in_sleep) / nrow(segs_k)))
 put("PctSegsInSleepMaxCorpus", sprintf("%.1f", ceiling(1000 * max(sl_corp$n / sl_corp$tot)) / 10))
 put("NSleepAligned", n_win); put("NSleepUnaligned", nrow(rec_k) - n_win)
+sleep_file_recs <- map_dfr(sleep_files, function(f) {
+  df <- read_csv(f, show_col_types = FALSE, col_types = cols(.default = col_character()))
+  if ("recording_filename" %in% names(df)) {
+    df %>% distinct(corpus, recording_filename) %>%
+      inner_join(rec_lookup, by = c("corpus", "recording_filename")) %>% distinct(child_id, recording_id)
+  } else {
+    fname <- str_remove(basename(f), "_cds_time\\.csv$")
+    tibble(child_id = paste("Soundscape", str_remove(fname, "TP\\d+$"), sep = "_"),
+           recording_id = str_extract(fname, "TP\\d+$"))
+  }
+}) %>% distinct()
+rec_nowin <- anti_join(rec_k, sleep_windows, by = c("child_id", "recording_id"))
+n_zero <- nrow(semi_join(rec_nowin, sleep_file_recs, by = c("child_id", "recording_id")))
+put("NSleepZeroPred", n_zero); put("NSleepNoFile", nrow(rec_nowin) - n_zero)
+put("NSleepNoFileWord", word(nrow(rec_nowin) - n_zero))
 
 # Untranscribed speech segments (counted as noncanonical)
 untr <- segs_k %>% mutate(u = !nzchar(trimws(coalesce(as.character(manner_classes), "")))) %>%
@@ -953,6 +1108,9 @@ for (i in seq_len(nrow(heads))) {
 }
 put("AccFiveTimerSession", sprintf("%.0f", round(hd("accuracy", "timed5")$value / 5 / 5) * 5))
 put("RepFiveOfOneTimer", sprintf("%.0f", round(100 * hd("repeatability", "timed5")$value / hd("repeatability", "timed")$value / 10) * 10))
+rat <- function(std, des) sprintf("%.1f", hd(std, des)$value / hd(std, "random")$value)
+put("RatioOneRandAcc", rat("accuracy", "consecutive")); put("RatioOneRandRep", rat("repeatability", "consecutive"))
+put("RatioFiveRandAcc", rat("accuracy", "split5")); put("RatioFiveRandRep", rat("repeatability", "split5"))
 put("CorrGroupSeg", max(rnk$n_children[rnk$design %in% SEG_DES]))
 put("CorrGroupTimer", max(rnk$n_children[rnk$design %in% TIM_DES]))
 put("AccAtCorrMin", pc(min(cmp$acc_at_r))); put("AccAtCorrMax", pc(max(cmp$acc_at_r)))
@@ -975,6 +1133,7 @@ put("TolFiveRepOneTimer", tolv("repeatability", "timed", .05))
 s2v <- function(p, des, col) sub(" h$", " hr", s2[[col]][s2$purpose == p & s2$design == des])
 put("RepFiveSegTwoN", s2v("consistency", "split5", "two_n_adjusted"))
 put("RepOneSegTwoN", s2v("consistency", "consecutive", "two_n_adjusted"))
+put("RepOneSegTwoNPeak", sub("^NR \\((\\d+)\\\\?%\\)$", "\\1", s2v("consistency", "consecutive", "two_n_adjusted")))
 put("RepOneTimerTwoNPeak", sub("^NR \\((\\d+)\\\\?%\\)$", "\\1", s2v("consistency", "timed", "two_n_adjusted")))
 inf_max <- suma %>% filter(age_group == "3-6mo", version == "adjusted", n_children >= MIN_N,
                            design %in% c("consecutive", "timed")) %>%
@@ -1000,22 +1159,22 @@ for (k in seq_along(AGE_KEYS)) {
                              "TwentyFourThirtySix", "ThirtySixFortyEight", "FortyEightSeventyTwo")[k]
   put(paste0("AgeAccFiveTimer", tag), ft(acv("accuracy", "timed5", a)))
 }
-v <- rng_t("accuracy", "timed5", AGE_KEYS[2:4]); put("AgeAccFiveTimerYoungMin", v[1]); put("AgeAccFiveTimerYoungMax", v[2])
+v <- rng_t("accuracy", "timed5", AG_YOUNG); put("AgeAccFiveTimerYoungMin", v[1]); put("AgeAccFiveTimerYoungMax", v[2])
 v <- rng_t("accuracy", "timed5", AGE_KEYS[1:3]); put("AgeAccFiveTimerInfMin", v[1]); put("AgeAccFiveTimerInfMax", v[2])
 v <- rng_t("accuracy", "timed5", AGE_KEYS[5:6]); put("AgeAccFiveTimerMidMin", v[1]); put("AgeAccFiveTimerMidMax", v[2])
 v <- rng_t("accuracy", "timed5", AG_OLD); put("AgeAccFiveTimerOldMin", v[1]); put("AgeAccFiveTimerOldMax", v[2])
 v <- rng_t("accuracy", "timed", AG_OLD); put("AgeAccOneTimerOldMin", v[1]); put("AgeAccOneTimerOldMax", v[2])
-v <- rng_t("accuracy", "timed", AGE_KEYS[2:4]); put("AgeAccOneTimerYoungMin", v[1]); put("AgeAccOneTimerYoungMax", v[2])
+v <- rng_t("accuracy", "timed", AG_YOUNG); put("AgeAccOneTimerYoungMin", v[1]); put("AgeAccOneTimerYoungMax", v[2])
 v <- rng_t("repeatability", "timed5", AG_OLD); put("AgeRepFiveTimerOldMin", v[1]); put("AgeRepFiveTimerOldMax", v[2])
 v <- rng_t("repeatability", "timed5", AG_YOUNG); put("AgeRepFiveTimerYoungMin", v[1]); put("AgeRepFiveTimerYoungMax", v[2])
 ages_v <- function(std, des, ages) sapply(ages, function(a) acv(std, des, a))
 put("AgeAccFiveTimerOldRange", rng(ages_v("accuracy", "timed5", AG_OLD)))
 put("AgeAccFiveTimerYoungAllRange", rng(ages_v("accuracy", "timed5", AG_YOUNG)))
-put("AgeAccFiveTimerYoungRange", rng(ages_v("accuracy", "timed5", AGE_KEYS[2:4])))
+put("AgeAccFiveTimerYoungRange", rng(ages_v("accuracy", "timed5", AG_YOUNG)))
 put("AgeAccFiveTimerInfRange", rng(ages_v("accuracy", "timed5", AGE_KEYS[1:3])))
 put("AgeAccFiveTimerMidRange", rng(ages_v("accuracy", "timed5", AGE_KEYS[5:6])))
 put("AgeAccOneTimerOldRange", rng(ages_v("accuracy", "timed", AG_OLD)))
-put("AgeAccOneTimerYoungRange", rng(ages_v("accuracy", "timed", AGE_KEYS[2:4])))
+put("AgeAccOneTimerYoungRange", rng(ages_v("accuracy", "timed", AG_YOUNG)))
 put("AgeRepFiveTimerOldRange", rng(ages_v("repeatability", "timed5", AG_OLD), " to "))
 put("AgeRepFiveTimerYoungRange", rng(ages_v("repeatability", "timed5", AG_YOUNG), " to "))
 put("AgeAccRandTwelveTwentyFour", fi(acv("accuracy", "random", "12-24mo")))
@@ -1029,6 +1188,10 @@ put("AgeRepRandOldMin", fi(min(ro))); put("AgeRepRandOldMax", fi(max(ro)))
 ratio <- sapply(AGE_KEYS, function(a) acv("accuracy", "consecutive", a) / acv("accuracy", "random", a))
 put("AgeOneOverRandMin", sprintf("%.1f", min(ratio, na.rm = TRUE)))
 put("AgeOneOverRandMax", sprintf("%.1f", max(ratio, na.rm = TRUE)))
+put("AgeOneOverRandInfMin", sprintf("%.1f", min(ratio[AGE_KEYS[1:3]], na.rm = TRUE)))
+put("AgeOneOverRandInfMax", sprintf("%.1f", max(ratio[AGE_KEYS[1:3]], na.rm = TRUE)))
+put("AgeOneOverRandLateMin", sprintf("%.1f", min(ratio[AGE_KEYS[4:7]], na.rm = TRUE)))
+put("AgeOneOverRandLateMax", sprintf("%.1f", max(ratio[AGE_KEYS[4:7]], na.rm = TRUE)))
 q36 <- f5_q %>% filter(standard == "Accuracy", age_group == "3-6mo")
 put("PctThreeSixShort", pc(1 - q36$n / AGE_N2[["3-6mo"]]))
 put("FigAgeExN", q36$n); put("FigAgeExTotal", AGE_N2[["3-6mo"]])
@@ -1076,6 +1239,8 @@ put("PanelBRepShareMin", pc(min(kept_sum$at_rep))); put("PanelBRepShareMax", pc(
 flagged <- fcr %>% filter(has_signal, p_incr >= .05) %>% arrange(p_incr)
 put("PredFlagP", if (nrow(flagged) > 0) p3(flagged$p_incr[1]) else "--")
 put("PredFlagRatio", if (nrow(flagged) > 0) sprintf("%.1f", flagged$fullday_incr_r2[1] / flagged$noise_floor[1]) else "--")
+put("PredFlagPTwo", if (nrow(flagged) > 1) p3(flagged$p_incr[2]) else "--")
+put("PredFlagRatioTwo", if (nrow(flagged) > 1) sprintf("%.1f", flagged$fullday_incr_r2[2] / flagged$noise_floor[2]) else "--")
 hour <- pdat %>% filter(g == 60, design %in% c("timed5", "timed")) %>% group_by(design) %>%
   summarise(m = median(frac_of_fullday), .groups = "drop")
 put("KeptHourFive", pc(hour$m[hour$design == "timed5"])); put("KeptHourOne", pc(hour$m[hour$design == "timed"]))
@@ -1106,6 +1271,46 @@ put("NSecondLang", word(sum(grepl(";", sdv$language_input))))
 old_r <- rt$r[rt$age_group %in% c("24-36mo", "36-48mo", "48-72mo")]
 put("RateOldMin", sprintf("%.0f", min(old_r))); put("RateOldMax", sprintf("%.0f", max(old_r)))
 
+# Age comparisons (bootstrap intervals) and sensitivity checks
+ftx <- function(m) if (is.na(m) || !is.finite(m)) "NR" else if (m < 0) paste0("$-$", ft(-m)) else ft(m)
+for (s in c("accuracy", "repeatability")) {
+  r <- pool_cmp[pool_cmp$design == "timed5" & pool_cmp$standard == s, ]
+  tag <- paste0("Pool", c(accuracy = "Acc", repeatability = "Rep")[[s]], "FiveTimer")
+  put(paste0(tag, "Young"), ftx(r$young)); put(paste0(tag, "YoungLo"), ftx(r$young_lo)); put(paste0(tag, "YoungHi"), ftx(r$young_hi))
+  put(paste0(tag, "Old"), ftx(r$old)); put(paste0(tag, "OldLo"), ftx(r$old_lo)); put(paste0(tag, "OldHi"), ftx(r$old_hi))
+  put(paste0(tag, "DiffLo"), ftx(r$diff_lo)); put(paste0(tag, "DiffHi"), ftx(r$diff_hi))
+}
+put("NAgeBoot", fi(N_AGE_BOOT))
+put("NUnderTwo", sum(AGE_N2[AGE_KEYS[1:4]])); put("NOverTwo", sum(AGE_N2[AGE_KEYS[5:7]]))
+pr <- pool_cmp[pool_cmp$design == "random" & pool_cmp$standard == "accuracy", ]
+put("PoolAccRandRatio", sprintf("%.1f", pr$young / pr$old))
+max_abs <- function(a, b) { d <- abs(a - b); if (all(is.na(d))) NA_real_ else max(d, na.rm = TRUE) }
+seg_rows <- sens$design %in% SEG_DES; tim_rows <- sens$design %in% TIM_DES
+put("NNoSleepWin", length(ids_nosleep)); put("NShortRec", length(ids_short))
+put("NShortRecWord", word(length(ids_short)))
+put("SensSleepMaxSeg", sprintf("%.0f", max_abs(sens$all[seg_rows], sens$no_sleep_out[seg_rows])))
+put("SensSleepMaxMin", sprintf("%.0f", max_abs(sens$all[tim_rows], sens$no_sleep_out[tim_rows])))
+put("SensShortMaxSeg", sprintf("%.0f", max_abs(sens$all[seg_rows], sens$short_out[seg_rows])))
+put("SensShortMaxMin", sprintf("%.0f", max_abs(sens$all[tim_rows], sens$short_out[tim_rows])))
+put("SensSleepAgeMaxMin", sprintf("%.0f", max_abs(sens_age$all, sens_age$no_sleep_out)))
+# Age at each visit: range for the children in the prediction models
+tp1 <- fcr[fcr$arm == "concurrent" & fcr$outcome == "ppvt_standard", ]
+tp2 <- fcr[fcr$arm == "tp2_tp3" & fcr$outcome == "evt_standard", ]
+put("TPOneAgeMin", sprintf("%.0f", tp1$min_age_at_cp)); put("TPOneAgeMax", sprintf("%.0f", tp1$max_age_at_cp))
+put("TPTwoAgeMin", sprintf("%.0f", tp2$min_age_at_cp)); put("TPTwoAgeMax", sprintf("%.0f", tp2$max_age_at_cp))
+
+# All-recordings check (S8)
+ar_dir <- file.path(PROJECT_ROOT, "05_Output", "final_checks", "Tables")
+ar_s <- read_csv(file.path(ar_dir, "all_recordings_summary.csv"), show_col_types = FALSE)
+ar_c <- read_csv(file.path(ar_dir, "all_recordings_curves.csv"), show_col_types = FALSE)
+arv <- function(m) ar_s$value[ar_s$metric == m]
+ar_n <- max(arv("n_star_earliest"), arv("n_star_childwt"), arv("n_star_mixed"))
+ar_at <- function(s) ar_c$pass_rate[ar_c$N == ar_n & grepl(s, ar_c$series)]
+put("AllRecNRec", fi(arv("n_recordings"))); put("AllRecNChildren", fi(arv("n_children")))
+put("AllRecFirstN", fi(ar_n))
+put("AllRecPctEarliest", pc(ar_at("^Primary"))); put("AllRecPctChild", pc(ar_at("child-weighted")))
+put("AllRecPctMixed", pc(ar_at("mixed model"))); put("AllRecSD", sprintf("%.2f", arv("re_sd_child")))
+
 # Values from earlier analyses, not produced by this code
 FIXED <- c(
   # Recording-quality audit: decisions made by listening (reasons coded by hand)
@@ -1121,18 +1326,20 @@ FIXED <- c(
   SleepValRecs = "10", SleepValIntervals = "1,920", SleepValHours = "160", SleepValPctSleep = "32",
   SleepValAgree = "99.0", SleepValKappa = ".98", SleepValMin = "95.3", SleepValMax = "100",
   SleepValBoth = "612", SleepValSleepIntervals = "620",
-  # All-recordings check (S8; earlier pipeline)
-  AllRecNRec = "1,291", AllRecNChildren = "449", AllRecFirstN = "100",
-  AllRecPctEarliest = "96", AllRecPctChild = "95", AllRecPctMixed = "94", AllRecSD = "2.55",
-  # Reconstruction and denominator check (S10; September sensitivity run)
-  RuleCheckSegs = "300,000", RuleCheckDropped = "0.1", ReconN = "334",
-  ReconR = ".998", ReconDiff = ".019", ReconWithin = "69",
-  DropR = ".982", DropDiff = ".099", DropWithin = "2", DenomRobustN = "100",
   # Third visit mean age (outcome visit; not in the prediction tables)
-  TPThreeAge = "56.9",
-  # Standardized coefficient for concurrent GFTA-2 (earlier run)
-  BetaGFTA = ".21")
+  TPThreeAge = "56.9", TPThreeAgeMin = "51", TPThreeAgeMax = "66")
 for (nm in names(FIXED)) put(nm, FIXED[[nm]])
+
+# Standardized coefficient of full-day CP for concurrent GFTA-2, with the covariates
+bA <- FC_ARMS[["concurrent"]]
+bpr <- scores_with_cp %>% filter(tp == bA$cp_tp) %>%
+  mutate(age_scaled = scale(chronological_age)[, 1], female = as.numeric(female)) %>%
+  left_join(fc_recon_cp, by = c("child_id", "recording_id"))
+bcov <- c("age_scaled", "female",
+          if (isTRUE(USE_MATERNAL_ED) && "maternal_education" %in% names(bpr)) "maternal_education")
+bdat <- bpr %>% filter(if_all(all_of(c("gfta_standard", bcov, "cp_recon")), ~ !is.na(.)))
+bfit <- lm(scale(bdat$gfta_standard)[, 1] ~ as.matrix(bdat[, bcov]) + scale(bdat$cp_recon)[, 1])
+put("BetaGFTA", sub("^0", "", sprintf("%.2f", tail(coef(bfit), 1))))
 
 lines <- c("% Generated by cp_requirements_supplement.R. Do not edit by hand.",
            sprintf("\\newcommand{\\%s}{%s}", names(NUM), unlist(NUM)))

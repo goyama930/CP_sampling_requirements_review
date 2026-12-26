@@ -1,4 +1,4 @@
-# How much speech is enough? Code for the CP sampling paper
+# How much recording is enough? Code for the CP sampling paper
 
 This repository reproduces the analyses, figures, tables, and in-text numbers in
 the paper and its supplement. The recordings and derived data are not included.
@@ -49,7 +49,7 @@ source("path/to/repo/cp_requirements_supplement.R")
 
 The main script prints the number of sleep files found for each corpus and warns
 if a corpus has none or if fewer than 90% of recordings have sleep windows (the
-paper had 417 of 446). Without sleep windows, the timer results are longer
+paper had 440 of 473). Without sleep windows, the timer results are longer
 than reported.
 
 ## Outputs
@@ -69,7 +69,7 @@ with the submitted versions in `expected/` (next to the scripts). It lists any
 numbers that differ and any tables that are not identical. Small differences in
 resampled values are possible if R or package versions differ from ours.
 
-A few values in `numbers.tex` come from earlier checks (the recording audit,
-the sleep classifier check, the all-recordings check, and the reconstruction
-check) and are entered by hand in the `FIXED` block near the end of the
-supplement script.
+A few values in `numbers.tex` come from earlier checks (the recording audit and
+its effect on prediction, the sleep classifier check, and the third visit's ages)
+and are entered by hand in the `FIXED` block near the end of the supplement
+script.

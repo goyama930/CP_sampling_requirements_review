@@ -1,6 +1,7 @@
 # =============================================================================
-# How much speech is enough? Recording requirements for canonical proportion
-# from daylong child-centered recordings: main-text analyses, figures, tables
+# How much recording is enough? Requirements for reliably measuring canonical
+# proportion from longform child-centered recordings: main-text analyses,
+# figures, tables
 # =============================================================================
 # Set the paths in the "Paths" block below.
 # The input data are not distributed with this code (see the paper's data
@@ -25,7 +26,9 @@ SCORES_TP2_FILE <- "path/to/participantinfo_tp2.csv"
 SCORES_TP3_FILE <- "path/to/participantinfo_tp3.csv"
 
 # 2. Sleep predictions (*_cds_time.csv), one folder per corpus. Each folder is
-# searched recursively, so it can be the corpus's top sleep folder.
+# searched recursively, so it can be the corpus's top sleep folder. A corpus can
+# have more than one folder if SLEEP_DIRS is written as a list:
+# list(Bergelson = c("folder 1", "folder 2"), ...).
 SLEEP_DIRS <- c(
   Soundscape = "path/to/Soundscape/sleep",
   FauseyTrio = "path/to/FauseyTrio/sleep",
@@ -37,7 +40,7 @@ SLEEP_DIRS <- c(
   OPTO       = "path/to/OPTO/sleep")
 
 missing_paths <- c(
-  Filter(Negate(dir.exists), c(PROJECT_ROOT = PROJECT_ROOT, ALG_OUTPUT_DIR = ALG_OUTPUT_DIR, SLEEP_DIRS)),
+  Filter(Negate(dir.exists), c(PROJECT_ROOT = PROJECT_ROOT, ALG_OUTPUT_DIR = ALG_OUTPUT_DIR, unlist(SLEEP_DIRS))),
   Filter(Negate(file.exists), c(SUMMARY_FILE = SUMMARY_FILE, SCORES_TP1_FILE = SCORES_TP1_FILE,
                                 SCORES_TP2_FILE = SCORES_TP2_FILE, SCORES_TP3_FILE = SCORES_TP3_FILE)))
 if (length(missing_paths))
@@ -720,7 +723,8 @@ cp_all %>%
 # ---- Sleep windows -----------------------------------------------------------
 cat("Loading sleep annotations...\n")
 sleep_by_corpus <- lapply(SLEEP_DIRS, function(d) {
-  if (is.na(d) || !dir.exists(d)) return(character(0))
+  d <- d[!is.na(d) & dir.exists(d)]
+  if (!length(d)) return(character(0))
   list.files(d, pattern = "_cds_time\\.csv$", full.names = TRUE, recursive = TRUE)
 })
 sleep_files <- unlist(sleep_by_corpus, use.names = FALSE)
@@ -1158,7 +1162,7 @@ cat("Timelines built:", length(tls), "of", nrow(seg_counts), "children |",
     "with sleep windows:", n_with_sleep, "\n")
 if (n_with_sleep < 0.9 * length(tls))
   warning("Only ", n_with_sleep, " of ", length(tls), " recordings have sleep windows ",
-          "(417 of 446 in the paper). Check SLEEP_DIRS, delete the cache folder, and rerun.",
+          "(440 of 473 in the paper). Check SLEEP_DIRS, delete the cache folder, and rerun.",
           immediate. = TRUE)
 cat("Awake hours from recording start to last speech: median",
     round(median(vapply(tls, `[[`, numeric(1), "a_end")) / 3600, 2),
@@ -1925,6 +1929,8 @@ for (arm in names(FC_ARMS)) {
     fc_pred_refs[[length(fc_pred_refs) + 1]] <- tibble(
       arm = arm, arm_label = A$label, outcome = outcome, n = nrow(base),
       mean_age_at_cp = mean(base$chronological_age),
+      min_age_at_cp = min(base$chronological_age),
+      max_age_at_cp = max(base$chronological_age),
       r_fullday = cor(base$cp_recon, y),
       fullday_incr_r2 = r2_full, noise_floor = floor_r2,
       has_signal = r2_full > floor_r2)
@@ -2576,7 +2582,7 @@ pred_panel <- function(designs, xlab, xmax, by, ttl) {
           panel.spacing.y = unit(14, "pt"), plot.tag = element_text(face = "bold", size = 16))
 }
 p3 <- (pred_panel(MAIN_SEG, sprintf("Segments\n(whole recording: %s on average)",
-                                    fmt_n(mean(ltt$usable))), 500, 100, "Counting recorder") |
+                                    fmt_n(mean(ltt$usable))), 500, 100, "Counting") |
          pred_panel(TIM_DES, sprintf("Awake recording time (hours)\n(whole recording: %.1f on average)",
                                      mean(ltt$awake_h)), 10, 2, "Timer") +
          theme(axis.title.y = element_blank())) +
@@ -2651,8 +2657,8 @@ f5_kids <- ac %>% filter(design == "consecutive", !is.na(val)) %>%
 f5_q <- f5_kids %>% group_by(standard, age_group) %>%
   summarise(n = n(), q10 = quantile(h, .1), q25 = quantile(h, .25), q50 = median(h),
             q75 = quantile(h, .75), q90 = quantile(h, .9), N = first(N), .groups = "drop")
-F5_COL <- c("Timer, five sessions" = "#882255", "Timer, one stretch" = "#D55E00",
-            "Counting recorder, one stretch" = "#F3B79B")
+F5_COL <- c("Timer, one stretch" = "#D55E00", "Counting, one stretch" = "#F3B79B",
+            "Timer, five sessions" = "#882255")
 DX_T <- c("Timer, one stretch" = -0.33, "Timer, five sessions" = 0.33)
 f5_tim <- ac %>% filter(design %in% TIM_DES) %>%
   transmute(standard, age_group, h = val / 60, nr = !is.na(max_g) & is.na(val), at_max,
@@ -2669,34 +2675,34 @@ f5_nr <- bind_rows(
 prep5 <- function(d) d %>%
   mutate(standard = factor(STD[standard], levels = STD[1:2]), xa = match(age_group, AGE_KEYS))
 f5_q <- prep5(f5_q); f5_tim <- prep5(f5_tim); f5_nr <- prep5(f5_nr)
-NR_H <- 3
+Y_TOP <- ceiling(max(c(f5_q$q90, f5_tim$h), na.rm = TRUE))
 bands <- tibble(xa = seq(1, length(AGE_KEYS), 2))
 p5 <- ggplot() +
   geom_rect(data = bands, aes(xmin = xa - 0.5, xmax = xa + 0.5, ymin = -Inf, ymax = Inf),
             fill = "grey95", colour = NA) +
-  geom_rect(data = f5_nr, aes(xmin = xa + dx - w, xmax = xa + dx + w, ymin = 0, ymax = NR_H),
+  geom_rect(data = f5_nr, aes(xmin = xa + dx - w, xmax = xa + dx + w, ymin = 0, ymax = Y_TOP),
             fill = "white", colour = f5_nr$col, linetype = "22", linewidth = 0.7) +
-  geom_text(data = f5_nr, aes(x = xa + dx, y = NR_H / 2, label = lab), colour = f5_nr$col,
+  geom_text(data = f5_nr, aes(x = xa + dx, y = Y_TOP / 2, label = lab), colour = f5_nr$col,
             size = 2.8, fontface = "bold", lineheight = 0.9) +
   geom_linerange(data = f5_q, aes(x = xa, ymin = q10, ymax = q90), colour = "black",
                  linewidth = 0.7) +
   geom_rect(data = f5_q, aes(xmin = xa - BW, xmax = xa + BW, ymin = q25, ymax = q75,
-                             fill = "Counting recorder, one stretch"),
+                             fill = "Counting, one stretch"),
             colour = "black", linewidth = 0.6) +
   geom_segment(data = f5_q, aes(x = xa - BW, xend = xa + BW, y = q50, yend = q50),
                colour = "black", linewidth = 1.3) +
   geom_text(data = f5_q, aes(x = xa, y = Inf, label = n_lab), vjust = 1.5, size = 3.8,
             fontface = "bold", colour = "black") +
   geom_point(data = f5_tim %>% filter(!is.na(h)),
-             aes(x = xa + DX_T[method], y = h, colour = method), shape = 15, size = 4.6) +
+             aes(x = xa + DX_T[method], y = h, fill = method, colour = method), shape = 22,
+             stroke = 0.5, size = 4.2, key_glyph = "rect") +
   facet_wrap(~ standard, ncol = 1) +
-  scale_fill_manual(values = F5_COL, name = NULL) +
-  scale_colour_manual(values = F5_COL, name = NULL, limits = names(F5_COL)[1:2]) +
-  guides(colour = guide_legend(order = 1, nrow = 1, override.aes = list(size = 4.6)),
-         fill = guide_legend(order = 2)) +
+  scale_fill_manual(values = F5_COL, limits = names(F5_COL), name = NULL) +
+  scale_colour_manual(values = F5_COL, guide = "none") +
+  guides(fill = guide_legend(nrow = 1, override.aes = list(colour = c(NA, "black", NA)))) +
   scale_x_continuous(breaks = seq_along(AGE_KEYS), labels = AGE_LAB[AGE_KEYS],
                      limits = c(0.45, length(AGE_KEYS) + 0.55), expand = c(0, 0)) +
-  scale_y_continuous(breaks = 0:10, limits = c(0, NA), expand = expansion(mult = c(0, 0.12))) +
+  scale_y_continuous(breaks = 0:Y_TOP, limits = c(0, Y_TOP), expand = expansion(mult = c(0, 0.12))) +
   labs(x = "Age (months)", y = "Awake recording time (hours)") +
   theme_paper(14) +
   theme(panel.grid.major.x = element_blank(), panel.grid.minor.y = element_blank(),
@@ -2705,7 +2711,7 @@ p5 <- ggplot() +
         axis.title = element_text(face = "bold", size = 14, colour = "black"),
         axis.line = element_line(colour = "black", linewidth = 0.5),
         axis.ticks = element_line(colour = "black", linewidth = 0.5),
-        legend.text = element_text(face = "bold", size = 14),
+        legend.text = element_text(face = "bold", size = 12),
         strip.text = element_text(face = "bold", size = 15, hjust = 0),
         panel.spacing.y = unit(14, "pt"))
 save_fig(p5, "Fig5_age", w = 6.5, h = 6.6)
