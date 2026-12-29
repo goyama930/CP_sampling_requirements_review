@@ -1015,6 +1015,8 @@ put("NAuditLost", length(lost)); put("NAuditLostWord", word(length(lost)))
 put("NTimestampExcl", n_child_after - N_KIDS)
 put("NTimestampExclWord", word(n_child_after - N_KIDS))
 put("NTimestampExclWordCap", Word(n_child_after - N_KIDS))
+no_on <- onset_check %>% filter(n_na_onset > 0) %>% mutate(p = 100 * n_na_onset / n)
+put("NoOnsetPctMin", sprintf("%.0f", min(no_on$p))); put("NoOnsetPctMax", sprintf("%.0f", max(no_on$p)))
 put("NAuditExcl", nrow(BAD_RECORDINGS))
 put("NAuditExclWordCap", Word(nrow(BAD_RECORDINGS)))
 n_repl <- n_distinct(BAD_RECORDINGS$child_id) - length(lost)
@@ -1314,14 +1316,9 @@ put("AllRecPctMixed", pc(ar_at("mixed model"))); put("AllRecSD", sprintf("%.2f",
 # Values from earlier analyses, not produced by this code
 FIXED <- c(
   # Recording-quality audit: decisions made by listening (reasons coded by hand)
-  NAuditedWordCap = "Seventeen", NAuditRetainedWord = "four",
+  NAuditedWordCap = "Seventeen", NAuditedWord = "seventeen", NAuditRetainedWord = "four",
   AuditNoSignal = "5", AuditShort = "3", AuditNotWorn = "2", AuditMislabeled = "3",
   AuditMislabeledWord = "three",
-  # Audit effect on concurrent prediction (Table S8; earlier pipeline, precomputed CP)
-  AuditGFTABefore = "3.4", AuditPPVTBefore = "4.4", AuditEVTBefore = "5.7",
-  AuditGFTAAfter = "4.9", AuditPPVTAfter = "9.6", AuditEVTAfter = "10.2",
-  AuditGFTABeforeRatio = "4.9", AuditPPVTBeforeRatio = "7.9", AuditEVTBeforeRatio = "10.1",
-  AuditGFTAAfterRatio = "7.0", AuditPPVTAfterRatio = "17.1", AuditEVTAfterRatio = "17.8",
   # Sleep classifier check against existing LearningtoTalk sleep scores
   SleepValRecs = "10", SleepValIntervals = "1,920", SleepValHours = "160", SleepValPctSleep = "32",
   SleepValAgree = "99.0", SleepValKappa = ".98", SleepValMin = "95.3", SleepValMax = "100",
@@ -1374,3 +1371,7 @@ if (file.exists(exp_num)) {
   cat("Tables identical to the submitted versions:", sum(same), "of", length(same), "\n")
   if (any(!same)) cat("Differ:", paste(exp_tabs[!same], collapse = ", "), "\n")
 } else cat("\n", exp_num, "not found; comparison skipped\n")
+
+# R and package versions used for this run
+writeLines(capture.output(sessionInfo()), file.path(PROJECT_ROOT, "05_Output", "session_info.txt"))
+cat("Saved session_info.txt in", file.path(PROJECT_ROOT, "05_Output"), "\n")

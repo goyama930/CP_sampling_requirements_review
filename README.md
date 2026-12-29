@@ -19,6 +19,11 @@ R with tidyverse, patchwork, scales, ggbeeswarm, lme4, and mgcv.
 install.packages(c("tidyverse", "patchwork", "scales", "ggbeeswarm", "lme4", "mgcv"))
 ```
 
+The paper's results were produced with R 4.5.2 and these package versions:
+tidyverse 2.0.0, dplyr 1.2.1, tidyr 1.3.2, readr 2.1.5, purrr 1.2.2, stringr 1.6.0,
+ggplot2 4.0.3, patchwork 1.3.2, scales 1.4.0, ggbeeswarm 0.7.3, lme4 1.1.38, mgcv 1.9.3.
+Each run also writes the full `sessionInfo()` to `PROJECT_ROOT/05_Output/session_info.txt`.
+
 ## Setting up
 
 Edit the "Paths" block at the top of `cp_requirements_main.R`:
@@ -69,7 +74,7 @@ with the submitted versions in `expected/` (next to the scripts). It lists any
 numbers that differ and any tables that are not identical. Small differences in
 resampled values are possible if R or package versions differ from ours.
 
-A few values in `numbers.tex` come from earlier checks (the recording audit and
-its effect on prediction, the sleep classifier check, and the third visit's ages)
+A few values in `numbers.tex` come from earlier checks (the recording audit
+decisions, the sleep classifier check, and the third visit's ages)
 and are entered by hand in the `FIXED` block near the end of the supplement
 script.

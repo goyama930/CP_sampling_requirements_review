@@ -1143,10 +1143,13 @@ make_timeline <- function(df) {
 onset_check <- seg_speech %>%
   group_by(analysis_id) %>%
   summarise(n = n(), n_na_onset = sum(is.na(seg_onset_s)), .groups = "drop")
+# A recording with any segment lacking an onset is excluded. In these data this
+# happened only through file-matching errors (a day split across two files, or one
+# file attributed to two children; one with an unknown cause), so the segments that
+# do have onsets cannot be trusted to belong to that recording either.
 bad_onset <- onset_check %>% filter(n_na_onset > 0)
 if (nrow(bad_onset) > 0) {
-  cat("Recordings with missing segment onsets (excluded from C1-C3; they\n",
-      "cannot be ordered in time):\n", sep = "")
+  cat("Recordings with missing segment onsets (excluded; see comment above):\n")
   print(as.data.frame(bad_onset), row.names = FALSE)
 }
 
